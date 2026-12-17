@@ -9,7 +9,7 @@ creates alert cards with job-search links for that hospital across official
 careers search, Naukrigulf, Indeed, GulfTalent, Bayt, LinkedIn Jobs and
 Google Jobs. Tap a card, open the posting, apply if it fits.
 
-![PlaceJobs schematic](placejobs-schematic.png)
+![PlaceJobs schematic](placejobs-schematic.svg)
 
 ## Features
 - Manual check-in: place name, category (Mall / Coffee shop / Hospital /
