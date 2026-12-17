@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.db
+placejobs.db
+Timeline.json
+timeline.json
+.env
+local.properties
