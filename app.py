@@ -17,7 +17,7 @@ import json
 import sqlite3
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, quote_plus, urlparse
@@ -27,10 +27,55 @@ CATEGORIES = [
     "Hotel", "School/University", "Clinic", "Other",
 ]
 STATUSES = ["new", "saved", "applied", "dismissed"]
+MAX_POSTING_AGE_DAYS = 30  # only show postings up to 30 days old
 
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _parse_dt(value):
+    """Parse an ISO date/datetime (or datetime) to aware UTC, else None."""
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str) and value.strip():
+        text = value.strip().replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            try:
+                dt = datetime.strptime(text[:10], "%Y-%m-%d")
+            except ValueError:
+                return None
+    else:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def is_recent_posting(posted_at, now=None, max_age_days=MAX_POSTING_AGE_DAYS) -> bool:
+    """True only for a posting dated within the last `max_age_days` days.
+
+    Undated postings are excluded: without a posted date we cannot show
+    they are 30 days old or newer.
+    """
+    posted = _parse_dt(posted_at)
+    if posted is None:
+        return False
+    current = _parse_dt(now) if now is not None else datetime.now(timezone.utc)
+    return current - timedelta(days=max_age_days) <= posted <= current + timedelta(days=1)
+
+
+def filter_recent_postings(postings, now=None, max_age_days=MAX_POSTING_AGE_DAYS):
+    """Keep only postings (dicts/objects with posted_at/created_at) <=30 days old."""
+    kept = []
+    for item in postings:
+        if isinstance(item, dict):
+            posted = item.get("posted_at") or item.get("created_at")
+        else:
+            posted = getattr(item, "posted_at", None) or getattr(item, "created_at", None)
+        if is_recent_posting(posted, now=now, max_age_days=max_age_days):
+            kept.append(item)
+    return kept
 
 
 @dataclass
@@ -69,19 +114,19 @@ def search_links(place_name: str, city: str = "Muscat",
     q_name = quote_plus(f"{name} {kw}".strip())
     return [
         {"source": "Official careers (web search)",
-         "url": f"https://www.google.com/search?q={quote_plus(name + ' careers jobs ' + city)}"},
+         "url": f"https://www.google.com/search?q={quote_plus(name + ' careers jobs ' + city)}&tbs=qdr:m"},
         {"source": "Naukrigulf",
          "url": f"https://www.naukrigulf.com/jobs-in-{quote(city.lower().replace(' ', '-'))}?q={q_name}"},
         {"source": "Indeed",
-         "url": f"https://www.indeed.com/jobs?q={q_name}&l={quote_plus(city)}"},
+         "url": f"https://www.indeed.com/jobs?q={q_name}&l={quote_plus(city)}&fromage={MAX_POSTING_AGE_DAYS}"},
         {"source": "GulfTalent",
          "url": f"https://www.gulftalent.com/jobs?keywords={q_name}"},
         {"source": "Bayt",
          "url": f"https://www.bayt.com/en/jobs/?q={q_name}"},
         {"source": "LinkedIn Jobs",
-         "url": f"https://www.linkedin.com/jobs/search/?keywords={q_name}&location={quote_plus(city)}"},
+         "url": f"https://www.linkedin.com/jobs/search/?keywords={q_name}&location={quote_plus(city)}&f_TPR=r{MAX_POSTING_AGE_DAYS * 86400}"},
         {"source": "Google Jobs",
-         "url": f"https://www.google.com/search?q={q}&ibp=htl;jobs"},
+         "url": f"https://www.google.com/search?q={q}&ibp=htl;jobs&tbs=qdr:m"},
     ]
 
 
@@ -148,13 +193,16 @@ class Store:
         self.conn.commit()
         return alerts
 
-    def list_alerts(self, status: str | None = None) -> list[dict]:
+    def list_alerts(self, status: str | None = None,
+                    max_age_days: int = MAX_POSTING_AGE_DAYS) -> list[dict]:
+        """Alerts no older than `max_age_days` (default 30); older hidden."""
         if status:
             rows = self.conn.execute(
                 "SELECT * FROM alerts WHERE status=? ORDER BY id", (status,))
         else:
             rows = self.conn.execute("SELECT * FROM alerts ORDER BY id")
-        return [dict(r) for r in rows]
+        return filter_recent_postings([dict(r) for r in rows],
+                                      max_age_days=max_age_days)
 
     def set_status(self, alert_id: int, status: str) -> bool:
         if status not in STATUSES:
@@ -260,7 +308,7 @@ def make_handler(store: Store):
             self._send(f"""<!doctype html><title>PlaceJobs Alert</title>
 <h1>PlaceJobs Alert (manual)</h1>
 <p>Check in to a place you visit; get job-search alert cards for that
-establishment, all job types. Verify every posting; never pay recruiter fees.</p>
+establishment, all job types, postings from the last 30 days only. Verify every posting; never pay recruiter fees.</p>
 <form method="post" action="/checkin">
  <input name="name" placeholder="Place name" required>
  <select name="category">{cats}</select>

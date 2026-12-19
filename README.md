@@ -17,6 +17,10 @@ Google Jobs. Tap a card, open the posting, apply if it fits.
   city
 - All job types by default, optional keyword filter (e.g. `physiotherapist`)
 - Alert cards with direct search/posting links per source, deduplicated
+- **Last 30 days only:** postings/alerts older than 30 days are hidden, undated
+  postings are excluded, and search links carry a 30-day date filter where the
+  source supports one (Google/Google Jobs past month, Indeed `fromage=30`,
+  LinkedIn past 30 days)
 - Save / Applied / Dismiss status per alert, stored in SQLite
 - Google Timeline JSON import (visited places) — see privacy note below
 - CLI + simple local web UI, Python standard library only, no API keys
