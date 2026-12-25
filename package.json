@@ -1,0 +1,31 @@
+{
+  "name": "placejobs-alert",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "server": "node server.js --port=3001",
+    "build": "vite build",
+    "start": "node server.js",
+    "test:backend": "node --test server.test.js"
+  },
+  "dependencies": {
+    "@vis.gl/react-google-maps": "^1.5.2",
+    "express": "^4.21.2",
+    "firebase": "^11.4.0",
+    "firebase-admin": "^13.2.0",
+    "lucide-react": "^0.475.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "0.0.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "eslint": "^9.20.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

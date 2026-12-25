@@ -1,0 +1,208 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection jobAlerts (ID: auto-generated) ->
+//   ownerId: string (required, immutable, == auth.uid, 1..128)
+//   placeId: string (required, immutable, 0..256)
+//   placeName: string (required, immutable, 1..200)
+//   category: string (required, immutable, 1..64)
+//   city: string (required, immutable, 0..120)
+//   title: string (required, immutable, 1..240)
+//   source: string (required, immutable, 1..100)
+//   url: string (required, immutable, https://, 8..1000)
+//   matchType: string (required, immutable, enum: live_posting | portal_search)
+//   postedAt: string (required, immutable, 0..64)
+//   contactPhone: string (required, 0..64)
+//   contactEmail: string (required, empty or valid email, 0..160)
+//   websiteUri: string (required, empty or http(s) URL, 0..500)
+//   status: string (required, enum: new | saved | applied | dismissed)
+//   createdAt: string (required, immutable, 1..64)
+//   updatedAt: string (required, 1..64)
+//
+// - Collection mutedPlaces (ID: {uid}_{placeId}, <= 240 chars) ->
+//   ownerId: string (required, immutable, == auth.uid, 1..128)
+//   placeId: string (required, immutable, 1..256)
+//   label: string (required, 1..200)
+//   mutedUntil: string (required, 1..64)
+//   createdAt: string (required, immutable, 1..64)
+//
+// - Collection scanPreferences (ID: {userId}) ->
+//   ownerId: string (required, immutable, == userId, 1..128)
+//   categories: list<string> (required, 1..9 unique allowlisted establishment categories)
+//   keywords: string (required, 0..200)
+//   regionMode: string (required, enum: both | india | gulf)
+//   radiusMeters: int (required, 50..2000)
+//   dwellMinutes: int (required, 1..30)
+//   cooldownDays: int (required, 1..30)
+//   updatedAt: string (required, 1..64)
+//
+// Access Matrix:
+// - jobAlerts: get/list/delete: owner (resource.data.ownerId == auth.uid);
+//   create: authenticated owner (request.resource.data.ownerId == auth.uid);
+//   update: owner -> mutable fields: status, updatedAt, contactPhone, contactEmail, websiteUri
+// - mutedPlaces: get: owner (or non-existent doc with caller's {uid}_ prefix);
+//   list/delete: owner (resource.data.ownerId == auth.uid);
+//   create: authenticated owner with {uid}_ prefix bound to muteId;
+//   update: owner -> mutable fields: label, mutedUntil
+// - scanPreferences: get/delete: owner (userId == auth.uid); list: denied;
+//   create/update: owner (userId == auth.uid && ownerId == userId)
+// - All other paths: denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isOwnMuteId(muteId) {
+      return isAuthenticated()
+        && muteId.size() > request.auth.uid.size() + 1
+        && muteId.size() <= 240
+        && muteId[0 : request.auth.uid.size() + 1] == request.auth.uid + '_';
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() <= 160
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isValidHttpsUrl(url) {
+      return url is string
+        && url.size() >= 8
+        && url.size() <= 1000
+        && url.matches("^https://.*");
+    }
+
+    function isValidOptionalWebUrl(url) {
+      return url is string
+        && (url == "" || (url.size() <= 500 && (url.matches("^https://.*") || url.matches("^http://.*"))));
+    }
+
+    function isValidJobAlert(data) {
+      return data.keys().hasAll([
+          'ownerId', 'placeId', 'placeName', 'category', 'city',
+          'title', 'source', 'url', 'matchType', 'postedAt',
+          'contactPhone', 'contactEmail', 'websiteUri', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'placeId', 'placeName', 'category', 'city',
+          'title', 'source', 'url', 'matchType', 'postedAt',
+          'contactPhone', 'contactEmail', 'websiteUri', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.placeId is string && data.placeId.size() <= 256
+        && data.placeName is string && data.placeName.size() >= 1 && data.placeName.size() <= 200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 64
+        && data.city is string && data.city.size() <= 120
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.source is string && data.source.size() >= 1 && data.source.size() <= 100
+        && isValidHttpsUrl(data.url)
+        && data.matchType is string && data.matchType in ['live_posting', 'portal_search']
+        && data.postedAt is string && data.postedAt.size() <= 64
+        && data.contactPhone is string && data.contactPhone.size() <= 64
+        && data.contactEmail is string && (data.contactEmail == "" || isValidEmail(data.contactEmail))
+        && isValidOptionalWebUrl(data.websiteUri)
+        && data.status is string && data.status in ['new', 'saved', 'applied', 'dismissed']
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidMutedPlace(data) {
+      return data.keys().hasAll(['ownerId', 'placeId', 'label', 'mutedUntil', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'placeId', 'label', 'mutedUntil', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.placeId is string && data.placeId.size() >= 1 && data.placeId.size() <= 256
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 200
+        && data.mutedUntil is string && data.mutedUntil.size() >= 1 && data.mutedUntil.size() <= 64
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
+    }
+
+    function isValidScanPreference(data) {
+      return data.keys().hasAll([
+          'ownerId', 'categories', 'keywords', 'regionMode',
+          'radiusMeters', 'dwellMinutes', 'cooldownDays', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'categories', 'keywords', 'regionMode',
+          'radiusMeters', 'dwellMinutes', 'cooldownDays', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.categories is list
+        && data.categories.size() >= 1
+        && data.categories.size() <= 9
+        && data.categories.toSet().size() == data.categories.size()
+        && data.categories.hasOnly([
+          'Mall', 'Hospital', 'Government office', 'Rehab centre',
+          'Corporate office', 'Coffee shop', 'Hotel', 'School/University', 'Clinic'
+        ])
+        && data.keywords is string && data.keywords.size() <= 200
+        && data.regionMode is string && data.regionMode in ['both', 'india', 'gulf']
+        && data.radiusMeters is int && data.radiusMeters >= 50 && data.radiusMeters <= 2000
+        && data.dwellMinutes is int && data.dwellMinutes >= 1 && data.dwellMinutes <= 30
+        && data.cooldownDays is int && data.cooldownDays >= 1 && data.cooldownDays <= 30
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
+    }
+
+    match /jobAlerts/{alertId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidJobAlert(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && isValidJobAlert(request.resource.data)
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'placeId', 'placeName', 'category', 'city',
+          'title', 'source', 'url', 'matchType', 'postedAt', 'createdAt'
+        ])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'updatedAt', 'contactPhone', 'contactEmail', 'websiteUri'
+        ]);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /mutedPlaces/{muteId} {
+      allow get: if isAuthenticated()
+        && ((resource == null && isOwnMuteId(muteId))
+          || (resource != null && resource.data.ownerId == request.auth.uid));
+      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwnMuteId(muteId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidMutedPlace(request.resource.data);
+      allow update: if isOwnMuteId(muteId)
+        && resource.data.ownerId == request.auth.uid
+        && isValidMutedPlace(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'placeId', 'createdAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['label', 'mutedUntil']);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /scanPreferences/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && request.resource.data.ownerId == userId
+        && isValidScanPreference(request.resource.data);
+      allow update: if isOwner(userId)
+        && resource.data.ownerId == userId
+        && isValidScanPreference(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId']);
+      allow delete: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
